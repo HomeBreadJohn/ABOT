@@ -1,6 +1,7 @@
 "use client";
 
-export const UPLOAD_TIMEOUT_MS = 120_000;
+/** Whole-request limit. A 10 MiB file on a weak mobile link can take minutes. */
+export const UPLOAD_TIMEOUT_MS = 300_000;
 
 export type XhrUploadFailureReason = "network" | "http" | "aborted";
 
@@ -18,12 +19,17 @@ export type XhrUploadResult =
  * The URL stays in memory. This function does not navigate, mutate browser
  * history, or log the URL. XHR is used because fetch does not expose upload
  * progress events.
+ *
+ * `contentType` should be the MIME type that was registered for the file, so
+ * the stored object matches the registration even when the browser reported a
+ * different or empty type. It falls back to the browser's type.
  */
 export function putWithProgress(
   url: string,
   file: File,
   onProgress: (loaded: number, total: number | null) => void,
   signal: AbortSignal,
+  contentType?: string,
 ): Promise<XhrUploadResult> {
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
@@ -54,7 +60,7 @@ export function putWithProgress(
       xhr.setRequestHeader("x-upsert", "false");
       xhr.setRequestHeader(
         "content-type",
-        file.type || "application/octet-stream",
+        contentType || file.type || "application/octet-stream",
       );
     } catch {
       finish({ ok: false, status: null, reason: "network" });

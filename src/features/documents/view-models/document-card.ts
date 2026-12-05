@@ -1,15 +1,7 @@
-import type { z } from "zod";
-
+import type { AllowedMimeType, DocumentCategory, DocumentLifecycle } from "@/contracts";
+import type { DocumentListItem } from "@/features/documents/types";
 import {
-  documentListItemSchema,
-  type AllowedMimeType,
-  type DocumentCategory,
-  type DocumentLifecycle,
-} from "@/contracts";
-import {
-  type AnalysisStatusInput,
   type AnalysisStatusView,
-  type LatestAnalysis,
   presentAnalysisStatus,
 } from "@/features/documents/view-models/analysis-status";
 import {
@@ -21,77 +13,46 @@ import {
   presentDocumentStatus,
 } from "@/features/documents/view-models/document-status";
 
-export type IsoDate = string;
-
-type ContractDocumentListItem = z.infer<typeof documentListItemSchema>;
-
 /**
- * The current contract supplies the required list fields. The other fields
- * are optional here because the initial schema does not expose detail columns
- * yet; lifecycle and richer service rows can use them when available.
+ * A document as the vault sees it: exactly one row of `listDocuments(userId)`.
+ *
+ * `status` and `failureReason` are legacy fields still read by
+ * `src/features/dashboard/view-models/attention.ts`. The API never sends them,
+ * so nothing here uses them. Remove them when task 10.1 rewrites that file.
  */
-export type DocumentSummaryForView = Pick<
-  ContractDocumentListItem,
-  "documentId" | "title" | "category"
-> &
-  Partial<
-    Pick<
-      ContractDocumentListItem,
-      | "lifecycle"
-      | "analysisStatus"
-      | "createdAt"
-      | "nextDeadline"
-      | "needsAttention"
-    >
-  > & {
-    readonly status?: DocumentLifecycle;
-    readonly originalFilename?: string;
-    readonly mimeType?: AllowedMimeType | string;
-    readonly fileSize?: number;
-    readonly subtype?: string | null;
-    readonly pageCount?: number | null;
-    readonly failureReason?: string | null;
-    readonly uploadedAt?: string;
-    readonly latestAnalysis?: LatestAnalysis | null;
-    readonly deadlines?: readonly {
-      readonly title: string;
-      readonly date: string | null;
-    }[];
-  };
+export type DocumentSummaryForView = DocumentListItem & {
+  /** @deprecated Never populated; use `lifecycle`. */
+  readonly status?: DocumentLifecycle;
+  /** @deprecated Never populated; see `failureReasonFor`. */
+  readonly failureReason?: string | null;
+};
 
-/** The date item shape consumed by a document card. */
-export interface DeadlineItem {
-  readonly key: string;
-  readonly kind: "document_date" | "reminder";
-  readonly documentId: string | null;
-  readonly documentTitle: string | null;
-  readonly title: string;
-  readonly dates: readonly IsoDate[];
-  readonly time: string | null;
-  readonly certainty: string;
-  readonly provisional: boolean;
-  readonly hasReminder: boolean;
-  readonly bucket: string;
+export interface DeadlineLabel {
+  /** The API's ISO datetime, for the `dateTime` attribute. */
+  readonly iso: string;
+  /** Asia/Manila wall-clock date and time, for example "Dec 5, 2026, 9:00 AM". */
+  readonly label: string;
 }
 
 export interface DocumentCardView {
   readonly id: string;
   readonly href: `/documents/${string}`;
   readonly title: string;
-  readonly originalFilename: string;
   readonly category: CategoryView;
-  readonly subtype: string | null;
   readonly uploadedAt: { readonly iso: string; readonly label: string };
-  readonly fileTypeLabel: string;
-  readonly fileSizeLabel: string;
-  readonly pageCountLabel: string | null;
   readonly status: DocumentStatusView;
   readonly analysis: AnalysisStatusView;
-  readonly nextDate: DeadlineItem | null;
+  /** From the reminders table; null when there is none or it cannot be read. */
+  readonly nextDeadline: DeadlineLabel | null;
+  /** The API's own flag. Its reason (status or a near date) is not known here. */
+  readonly needsAttention: boolean;
+  /** Fixed safe copy for failed lifecycles; null otherwise. */
   readonly failureReason: string | null;
 }
 
-const FILE_TYPE_LABELS: Readonly<Record<string, string>> = {
+const MANILA_TIME_ZONE = "Asia/Manila";
+
+const FILE_TYPE_LABELS: Readonly<Record<AllowedMimeType, string>> = {
   "application/pdf": "PDF",
   "image/jpeg": "JPEG image",
   "image/png": "PNG image",
@@ -100,27 +61,50 @@ const FILE_TYPE_LABELS: Readonly<Record<string, string>> = {
 };
 
 const MANILA_DATE_FORMATTER = new Intl.DateTimeFormat("en-PH", {
-  timeZone: "Asia/Manila",
+  timeZone: MANILA_TIME_ZONE,
   year: "numeric",
   month: "short",
   day: "numeric",
 });
 
-function parseUploadedAt(value: string): Date | null {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    const [year, month, day] = value.split("-").map(Number);
-    const timestamp = Date.UTC(year, month - 1, day);
-    const parsed = new Date(timestamp);
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
-  }
+const MANILA_DATE_TIME_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  timeZone: MANILA_TIME_ZONE,
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  hour12: true,
+});
 
+function parseInstant(value: string): Date | null {
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
+/** The upload date as seen in Asia/Manila. */
 export function formatUploadedDate(value: string): string {
-  const parsed = parseUploadedAt(value);
+  const parsed = parseInstant(value);
   return parsed ? MANILA_DATE_FORMATTER.format(parsed) : "Date unavailable";
+}
+
+/**
+ * A deadline instant as Asia/Manila wall-clock text, built from parts so the
+ * output does not depend on the ICU version's spacing around the AM/PM mark.
+ * Returns null for a value that is not a real instant, so nothing is guessed.
+ */
+export function formatManilaDeadline(value: string): string | null {
+  const parsed = parseInstant(value);
+  if (!parsed) {
+    return null;
+  }
+  const parts = Object.fromEntries(
+    MANILA_DATE_TIME_FORMATTER.formatToParts(parsed).map((part) => [
+      part.type,
+      part.value,
+    ]),
+  );
+  return `${parts.month} ${parts.day}, ${parts.year}, ${parts.hour}:${parts.minute} ${String(parts.dayPeriod).toUpperCase()}`;
 }
 
 export function formatCategory(
@@ -133,8 +117,10 @@ export function formatFileType(mimeType: string | null | undefined): string {
   if (!mimeType) {
     return "Unknown file type";
   }
-
-  return FILE_TYPE_LABELS[mimeType.trim().toLowerCase()] ?? "Unknown file type";
+  return (
+    FILE_TYPE_LABELS[mimeType.trim().toLowerCase() as AllowedMimeType] ??
+    "Unknown file type"
+  );
 }
 
 export function formatFileSize(fileSize: number | null | undefined): string {
@@ -164,26 +150,21 @@ export function formatFileSize(fileSize: number | null | undefined): string {
   return `${Number(rounded)} ${units[unitIndex]}`;
 }
 
-export function formatPageCount(
-  pageCount: number | null | undefined,
-): string | null {
-  if (
-    pageCount === null ||
-    pageCount === undefined ||
-    !Number.isInteger(pageCount) ||
-    pageCount < 1
-  ) {
-    return null;
-  }
+const FAILURE_REASONS: Readonly<
+  Partial<Record<DocumentLifecycle, string>>
+> = {
+  OCR_FAILED:
+    "We couldn't read this file. Try a clearer photo or a different file.",
+  ANALYSIS_FAILED:
+    "We couldn't finish understanding this document. It's safe, and you can try again.",
+};
 
-  return `${pageCount} ${pageCount === 1 ? "page" : "pages"}`;
-}
-
-export function formatFailureReason(
-  reason: string | null | undefined,
-): string | null {
-  const trimmed = reason?.trim();
-  return trimmed ? trimmed : null;
+/**
+ * Fixed safe copy for a failed lifecycle. The API sends no failure text, and
+ * raw provider or database errors must never reach the screen.
+ */
+export function failureReasonFor(lifecycle: DocumentLifecycle): string | null {
+  return FAILURE_REASONS[lifecycle] ?? null;
 }
 
 /** Encode the identifier so an opaque document id cannot add path segments. */
@@ -191,89 +172,36 @@ export function documentHref(documentId: string): `/documents/${string}` {
   return `/documents/${encodeURIComponent(documentId)}`;
 }
 
-function resolveDocumentStatus(
-  document: DocumentSummaryForView,
-): DocumentLifecycle {
-  return document.lifecycle ?? document.status ?? "AWAITING_UPLOAD";
-}
-
-function resolveAnalysisStatus(
-  document: DocumentSummaryForView,
-): AnalysisStatusInput {
-  if (document.latestAnalysis !== undefined) {
-    return document.latestAnalysis;
-  }
-
-  return document.analysisStatus ?? null;
-}
-
-function isNonPastDeadline(item: DeadlineItem, today: IsoDate): boolean {
-  if (item.bucket === "PAST") {
-    return false;
-  }
-
-  return item.dates.some((date) => date >= today);
-}
-
-function earliestDate(item: DeadlineItem): string {
-  return (
-    [...item.dates].sort((left, right) => left.localeCompare(right))[0] ??
-    "9999-12-31"
-  );
-}
-
-function nextDocumentDate(
-  documentId: string,
-  today: IsoDate,
-  deadlineItems: readonly DeadlineItem[],
-): DeadlineItem | null {
-  return (
-    deadlineItems
-      .filter(
-        (item) =>
-          item.documentId === documentId &&
-          item.kind === "document_date" &&
-          isNonPastDeadline(item, today),
-      )
-      .sort(
-        (left, right) =>
-          earliestDate(left).localeCompare(earliestDate(right)) ||
-          left.title.localeCompare(right.title, "en", {
-            sensitivity: "base",
-          }) ||
-          left.key.localeCompare(right.key),
-      )[0] ?? null
-  );
-}
-
+/**
+ * Builds the vault row from a real list item. Every value comes from the item
+ * itself; nothing is invented.
+ */
 export function toDocumentCardView(
   document: DocumentSummaryForView,
-  context: {
-    readonly today: IsoDate;
-    readonly deadlineItems: readonly DeadlineItem[];
-  },
+  /** @deprecated Ignored. Kept so the dashboard's existing call compiles. */
+  _legacyContext?: unknown,
 ): DocumentCardView {
-  const status = resolveDocumentStatus(document);
-  const uploadedAt = document.uploadedAt ?? document.createdAt ?? "";
+  const deadlineLabel =
+    document.nextDeadline === null
+      ? null
+      : formatManilaDeadline(document.nextDeadline);
 
   return {
     id: document.documentId,
     href: documentHref(document.documentId),
     title: document.title,
-    originalFilename: document.originalFilename ?? document.title,
     category: formatCategory(document.category),
-    subtype: document.subtype?.trim() || null,
-    uploadedAt: { iso: uploadedAt, label: formatUploadedDate(uploadedAt) },
-    fileTypeLabel: formatFileType(document.mimeType),
-    fileSizeLabel: formatFileSize(document.fileSize),
-    pageCountLabel: formatPageCount(document.pageCount),
-    status: presentDocumentStatus(status),
-    analysis: presentAnalysisStatus(resolveAnalysisStatus(document), status),
-    nextDate: nextDocumentDate(
-      document.documentId,
-      context.today,
-      context.deadlineItems,
-    ),
-    failureReason: formatFailureReason(document.failureReason),
+    uploadedAt: {
+      iso: document.createdAt,
+      label: formatUploadedDate(document.createdAt),
+    },
+    status: presentDocumentStatus(document.lifecycle),
+    analysis: presentAnalysisStatus(document.analysisStatus, document.lifecycle),
+    nextDeadline:
+      document.nextDeadline !== null && deadlineLabel !== null
+        ? { iso: document.nextDeadline, label: deadlineLabel }
+        : null,
+    needsAttention: document.needsAttention,
+    failureReason: failureReasonFor(document.lifecycle),
   };
 }

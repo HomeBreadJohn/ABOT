@@ -1,91 +1,49 @@
 "use client";
 
-import * as React from "react";
 import Link from "next/link";
-import { CircleAlert, FileText, RotateCcw, X } from "lucide-react";
+import {
+  CircleAlert,
+  CircleCheck,
+  FileText,
+  LoaderCircle,
+  RotateCcw,
+  X,
+} from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { StatusShape } from "@/components/ui/status-shape";
-import type { ApiErrorCode } from "@/contracts/api-error";
-import type { FileRejectionReason } from "@/features/documents/upload/upload-helpers";
 import {
+  failureMessage,
+  PHASE_LABELS,
+  rejectionMessage,
+} from "@/features/documents/upload/upload-messages";
+import type { UploadPolicy } from "@/features/documents/upload/upload-policy";
+import {
+  canRemoveItem,
   getUploadProgressPercentage,
   type UploadItem,
   type UploadPhase,
 } from "@/features/documents/upload/upload-queue";
 import { cn } from "@/lib/utils";
 
-const phaseLabels: Record<UploadPhase["kind"], string> = {
-  rejected: "Not uploaded",
-  queued: "Ready to upload",
-  preparing: "Preparing upload",
-  uploading: "Uploading",
-  finalizing: "Saving document",
-  done: "Document received",
-  failed: "Upload failed",
-};
-
-const phaseTones: Record<
-  UploadPhase["kind"],
-  "neutral" | "informative" | "positive" | "caution" | "critical"
-> = {
-  rejected: "caution",
-  queued: "neutral",
-  preparing: "informative",
-  uploading: "informative",
-  finalizing: "informative",
-  done: "positive",
-  failed: "critical",
-};
-
-const rejectionMessages: Record<FileRejectionReason, string> = {
-  UNSUPPORTED_TYPE: "This file format is not supported. Choose another file.",
-  EMPTY_FILE: "This file is empty. Choose another file.",
-  FILE_TOO_LARGE: "This file is too large. Choose a file up to 10 MB.",
-  DUPLICATE: "This file is already in the upload list.",
-  TOO_MANY_FILES:
-    "The upload list is full. Upload these files first, then add more.",
-  CONTENT_MISMATCH:
-    "The file contents do not match its file type. Choose another file.",
-};
-
-const failureMessages: Record<ApiErrorCode | "NETWORK", string> = {
-  UNAUTHENTICATED: "Your session ended. Continue after signing in.",
-  FORBIDDEN: "You cannot upload this file. Sign in again and try again.",
-  NOT_FOUND: "The upload could not be found. Try again.",
-  INVALID_REQUEST: "This file could not be accepted. Choose another file.",
-  CONFLICT: "This upload conflicts with another request. Remove it and try again.",
-  NOT_READY: "This upload is not ready yet. Try again.",
-  UNSUPPORTED_FILE:
-    "The file contents do not match its file type. Choose another file.",
-  RATE_LIMITED: "Too many uploads were attempted. Wait a moment and try again.",
-  PROVIDER_UNAVAILABLE:
-    "The upload service is unavailable right now. Try again.",
-  INVALID_ANALYSIS: "This file could not be saved. Remove it and try again.",
-  INTERNAL_ERROR: "We could not save this file. Try again or remove it.",
-  NETWORK: "The connection was interrupted. Try again.",
-};
-
-const statusBorderClasses: Record<
-  UploadPhase["kind"],
-  string
-> = {
-  rejected: "border-tone-caution-border",
-  queued: "border-tone-neutral-border",
-  preparing: "border-tone-informative-border",
-  uploading: "border-tone-informative-border",
-  finalizing: "border-tone-informative-border",
-  done: "border-tone-positive-border",
-  failed: "border-tone-critical-border",
-};
-
 export interface QueuedFileChipProps {
   readonly item: UploadItem;
+  /** Supplies the fixed rejection copy (formats, size and file limits). */
+  readonly policy: UploadPolicy;
   readonly onRetry: (itemId: string) => void;
   readonly onRemove: (itemId: string) => void;
   readonly className?: string;
 }
+
+/** Border and icon colour per phase. Never the only signal: text and icon too. */
+const phaseBorder: Record<UploadPhase["kind"], string> = {
+  rejected: "border-warning",
+  queued: "border-ink-200",
+  preparing: "border-ink-300",
+  uploading: "border-ink-300",
+  finalizing: "border-ink-300",
+  done: "border-success",
+  failed: "border-danger",
+};
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) {
@@ -108,27 +66,58 @@ function formatBytes(bytes: number): string {
   return `${value.toFixed(value >= 100 || unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
 }
 
-function getErrorMessage(phase: UploadPhase): string | null {
+function errorFor(phase: UploadPhase, policy: UploadPolicy): string | null {
   if (phase.kind === "rejected") {
-    return rejectionMessages[phase.reason];
+    return rejectionMessage(phase.reason, policy);
   }
 
   if (phase.kind === "failed") {
-    return failureMessages[phase.code];
+    return failureMessage(phase.code);
   }
 
   return null;
 }
 
-function getUploadProgressText(phase: Extract<UploadPhase, { kind: "uploading" }>): string {
+function progressText(
+  phase: Extract<UploadPhase, { kind: "uploading" }>,
+): string {
   if (phase.total === null || phase.total <= 0) {
     return "Uploading…";
   }
 
   const percentage = getUploadProgressPercentage(phase);
-  const percentText = percentage === null ? "" : ` · ${percentage}% uploaded`;
+  const suffix = percentage === null ? "" : ` · ${percentage}%`;
+  return `${formatBytes(phase.loaded)} of ${formatBytes(phase.total)}${suffix}`;
+}
 
-  return `${formatBytes(phase.loaded)} of ${formatBytes(phase.total)}${percentText}`;
+function PhaseIcon({ phase }: { readonly phase: UploadPhase }) {
+  const className = "h-4 w-4 shrink-0";
+
+  switch (phase.kind) {
+    case "done":
+      return (
+        <CircleCheck aria-hidden="true" className={cn(className, "text-success")} />
+      );
+    case "failed":
+    case "rejected":
+      return (
+        <CircleAlert
+          aria-hidden="true"
+          className={cn(className, phase.kind === "failed" ? "text-danger" : "text-warning")}
+        />
+      );
+    case "preparing":
+    case "uploading":
+    case "finalizing":
+      return (
+        <LoaderCircle
+          aria-hidden="true"
+          className={cn(className, "motion-safe:animate-spin text-ink-600")}
+        />
+      );
+    case "queued":
+      return null;
+  }
 }
 
 function QueuedFileChip({
@@ -136,112 +125,111 @@ function QueuedFileChip({
   item,
   onRemove,
   onRetry,
+  policy,
 }: QueuedFileChipProps) {
-  const titleId = React.useId();
-  const phaseId = React.useId();
-  const errorId = React.useId();
+
   const { phase } = item;
-  const errorMessage = getErrorMessage(phase);
-  const isRetryable = phase.kind === "failed" && phase.retryable;
-  const progress = phase.kind === "uploading" ? getUploadProgressPercentage(phase) : null;
+  const message = errorFor(phase, policy);
+  const canRetry = phase.kind === "failed" && phase.retryable;
+  const removable = canRemoveItem(phase);
 
   return (
-    <Card
-      aria-describedby={errorMessage ? errorId : phaseId}
-      aria-labelledby={titleId}
+    <li
       className={cn(
-        "flex flex-col gap-3 p-3 sm:p-4",
-        statusBorderClasses[phase.kind],
+        "flex flex-col gap-3 rounded-xl border bg-surface p-3 sm:p-4",
+        phaseBorder[phase.kind],
         className,
       )}
       data-phase={phase.kind}
       data-slot="queued-file-chip"
-      role="group"
     >
       <div className="flex min-w-0 items-start gap-3">
         <span
           aria-hidden="true"
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-surface-sunken text-ink-muted"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-ink-100 text-ink-600"
         >
           <FileText className="h-5 w-5" strokeWidth={1.75} />
         </span>
 
         <div className="min-w-0 flex-1">
           <p
-            className="truncate text-body-sm font-medium text-ink"
-            id={titleId}
+            className="truncate text-sm font-medium text-ink-950"
             title={item.displayName}
           >
             {item.displayName}
           </p>
-          <p className="text-caption text-ink-subtle">
-            {formatBytes(item.file.size)}
-            {item.mimeType ? ` · ${item.mimeType}` : ""}
-          </p>
+          <p className="text-xs text-ink-500">{formatBytes(item.file.size)}</p>
         </div>
 
-        <span
-          className="inline-flex shrink-0 items-center gap-1.5 text-body-sm font-medium text-ink"
-          id={phaseId}
-          role="status"
-          aria-live="polite"
+        <p
+          className="inline-flex shrink-0 items-center gap-1.5 text-sm font-medium text-ink-900"
         >
-          <StatusShape tone={phaseTones[phase.kind]} size="sm" />
-          <span className="sr-only">Upload phase: </span>
-          {phaseLabels[phase.kind]}
-        </span>
+          <PhaseIcon phase={phase} />
+          <span className="sr-only">Status: </span>
+          {PHASE_LABELS[phase.kind]}
+        </p>
       </div>
 
       {phase.kind === "uploading" ? (
         <div className="space-y-1.5">
           <progress
             aria-label={`Upload progress for ${item.displayName}`}
-            aria-valuetext={
-              progress === null ? "Uploading" : `${progress} percent uploaded`
-            }
-            className="h-2 w-full overflow-hidden rounded-full accent-accent"
+            className="h-2 w-full overflow-hidden rounded-full accent-brand-600"
             max={phase.total ?? undefined}
             value={phase.total === null ? undefined : phase.loaded}
           />
-          <p className="text-caption text-ink-muted">
-            {getUploadProgressText(phase)}
-          </p>
+          <p className="text-xs text-ink-600">{progressText(phase)}</p>
         </div>
       ) : null}
 
-      {errorMessage ? (
-        <div
-          className="flex items-start gap-2 text-body-sm text-tone-critical-fg"
-          id={errorId}
+      {message ? (
+        <p
+          className="flex items-start gap-2 text-sm text-ink-900"
           role="alert"
         >
           <CircleAlert
             aria-hidden="true"
-            className="mt-0.5 h-4 w-4 shrink-0"
-            strokeWidth={1.75}
+            className={cn(
+              "mt-0.5 h-4 w-4 shrink-0",
+              phase.kind === "failed" ? "text-danger" : "text-warning",
+            )}
           />
-          <p>
-            {errorMessage}
+          <span>
+            {message}
             {phase.kind === "failed" && phase.code === "UNAUTHENTICATED" ? (
               <>
                 {" "}
+                {/* New tab: signing in here would reload the page and drop the queued files. */}
                 <Link
-                  className="font-medium underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-focus"
+                  className="font-medium underline underline-offset-2"
                   href="/login?reason=session-expired"
+                  rel="noopener noreferrer"
+                  target="_blank"
                 >
-                  Sign in again
+                  Sign in again (opens in a new tab)
                 </Link>
-                .
+                , then choose Retry.
               </>
             ) : null}
-          </p>
-        </div>
+          </span>
+        </p>
       ) : null}
 
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {isRetryable ? (
+        {phase.kind === "done" ? (
+          <Button asChild size="sm" variant="secondary" className="h-11 min-w-11">
+            <Link
+              aria-label={`View ${item.displayName}`}
+              href={`/documents/${phase.documentId}`}
+            >
+              View document
+            </Link>
+          </Button>
+        ) : null}
+        {canRetry ? (
           <Button
-            aria-label={`Retry upload for ${item.displayName}`}
+            aria-label={`Retry upload of ${item.displayName}`}
+            className="h-11 min-w-11"
             onClick={() => onRetry(item.id)}
             size="sm"
             type="button"
@@ -253,6 +241,8 @@ function QueuedFileChip({
         ) : null}
         <Button
           aria-label={`Remove ${item.displayName} from the upload list`}
+          className="h-11 min-w-11"
+          disabled={!removable}
           onClick={() => onRemove(item.id)}
           size="sm"
           type="button"
@@ -262,7 +252,7 @@ function QueuedFileChip({
           <span>Remove</span>
         </Button>
       </div>
-    </Card>
+    </li>
   );
 }
 

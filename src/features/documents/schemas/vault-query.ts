@@ -1,13 +1,21 @@
 import { z } from "zod";
 import type { DocumentCategory } from "@/contracts";
 
+/**
+ * `recommended` is the default and keeps the order `listDocuments` returns:
+ * needs-attention first, then the nearest deadline, then the newest. The
+ * other sorts are explicit user choices. An unknown value (including the old
+ * `attention` sort) falls back to `recommended`.
+ */
 export const VAULT_SORTS = [
+  "recommended",
   "newest",
   "oldest",
   "next_date",
   "title",
-  "attention",
 ] as const;
+
+type VaultSortValue = (typeof VAULT_SORTS)[number];
 
 export const VAULT_STATUS_FILTERS = [
   "all",
@@ -34,15 +42,17 @@ export const CATEGORY_FILTERS = [
   ...LOWERCASE_CATEGORIES,
 ] as const;
 
+export const DEFAULT_VAULT_SORT = "recommended" satisfies VaultSortValue;
+
 export const vaultQuerySchema = z.object({
   q: z.string().trim().max(100).catch(""),
   category: z.enum(CATEGORY_FILTERS).catch("all"),
   status: z.enum(VAULT_STATUS_FILTERS).catch("all"),
-  sort: z.enum(VAULT_SORTS).catch("newest"),
+  sort: z.enum(VAULT_SORTS).catch(DEFAULT_VAULT_SORT),
 });
 
 export type VaultQuery = z.infer<typeof vaultQuerySchema>;
-export type VaultSort = (typeof VAULT_SORTS)[number];
+export type VaultSort = VaultSortValue;
 export type VaultStatusFilter = (typeof VAULT_STATUS_FILTERS)[number];
 export type CategoryFilterValue = (typeof CATEGORY_FILTERS)[number];
 
@@ -84,7 +94,7 @@ export function serializeVaultQuery(query: VaultQuery): string {
   if (normalized.status !== "all") {
     params.set("status", normalized.status);
   }
-  if (normalized.sort !== "newest") {
+  if (normalized.sort !== DEFAULT_VAULT_SORT) {
     params.set("sort", normalized.sort);
   }
 

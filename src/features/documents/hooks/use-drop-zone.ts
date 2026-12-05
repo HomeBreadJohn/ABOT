@@ -50,8 +50,9 @@ export function useDropZone(
     };
 
     const handleDragLeave = (event: DragEvent) => {
-      const dataTransfer = event.dataTransfer;
-      if (!dataTransfer || !containsFiles(dataTransfer)) {
+      // Some browsers expose no drag types on dragleave, so this must not
+      // require them; otherwise the highlight could stay on after the drag.
+      if (dragDepth.current === 0) {
         return;
       }
 
@@ -71,7 +72,10 @@ export function useDropZone(
       event.preventDefault();
       dragDepth.current = 0;
       setIsDragging(false);
-      onFilesRef.current(Array.from(dataTransfer.files));
+      const files = Array.from(dataTransfer.files);
+      if (files.length > 0) {
+        onFilesRef.current(files);
+      }
     };
 
     node.addEventListener("dragenter", handleDragEnter);

@@ -22,7 +22,7 @@ const sortLabels: Readonly<Record<VaultSort, string>> = {
   oldest: "Oldest",
   next_date: "Next date",
   title: "Title",
-  attention: "Attention",
+  recommended: "Recommended",
 };
 
 const statusLabels: Readonly<Record<VaultStatusFilter, string>> = {

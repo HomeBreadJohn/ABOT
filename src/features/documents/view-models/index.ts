@@ -1,9 +1,7 @@
 export {
   presentAnalysisStatus,
   type AnalysisStatus,
-  type AnalysisStatusInput,
   type AnalysisStatusView,
-  type LatestAnalysis,
 } from "@/features/documents/view-models/analysis-status";
 export {
   CATEGORY_VIEWS,
@@ -14,17 +12,16 @@ export {
 } from "@/features/documents/view-models/category";
 export {
   documentHref,
+  failureReasonFor,
   formatCategory,
-  formatFailureReason,
   formatFileSize,
   formatFileType,
-  formatPageCount,
+  formatManilaDeadline,
   formatUploadedDate,
   toDocumentCardView,
+  type DeadlineLabel,
   type DocumentCardView,
   type DocumentSummaryForView,
-  type DeadlineItem as DocumentCardDeadlineItem,
-  type IsoDate as DocumentCardIsoDate,
 } from "@/features/documents/view-models/document-card";
 export {
   DOCUMENT_STATUS_VIEWS,
@@ -68,6 +65,10 @@ export {
   filterAndSortDocuments,
   foldSearchText,
   getVaultStatusGroup,
-  VAULT_STATUS_GROUPS,
-  type VaultStatusGroup as VaultFilterStatusGroup,
 } from "@/features/documents/view-models/filter-documents";
+export {
+  buildVaultView,
+  isDefaultVaultQuery,
+  type VaultEmptyVariant,
+  type VaultView,
+} from "@/features/documents/view-models/vault-view";

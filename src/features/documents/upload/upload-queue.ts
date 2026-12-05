@@ -6,14 +6,16 @@ import type {
 } from "./upload-policy";
 import type { FileRejectionReason } from "./upload-helpers";
 
-export type PreparedUpload =
-  | {
-      readonly transport: "signed-url";
-      readonly documentId: string;
-      readonly signedUrl: string;
-      readonly expiresAt: number;
-    }
-  | { readonly transport: "mock"; readonly documentId: string };
+/**
+ * The registration ticket returned by `registerDocument`. It is kept in client
+ * memory only; the signed URL is never rendered, logged or put in the URL bar.
+ */
+export interface PreparedUpload {
+  readonly documentId: string;
+  readonly uploadUrl: string;
+  /** Epoch milliseconds after which the signed URL should not be reused. */
+  readonly expiresAt: number;
+}
 
 /**
  * The client-side lifecycle for one upload.
@@ -25,13 +27,16 @@ export type PreparedUpload =
 export type UploadPhase =
   | { readonly kind: "rejected"; readonly reason: FileRejectionReason }
   | { readonly kind: "queued" }
+  /** `registerDocument` is in flight. */
   | { readonly kind: "preparing" }
   | {
       readonly kind: "uploading";
       readonly loaded: number;
       readonly total: number | null;
     }
+  /** The bytes are stored and `completeUpload` is in flight. */
   | { readonly kind: "finalizing" }
+  /** Reached only after `completeUpload` succeeded. */
   | { readonly kind: "done"; readonly documentId: string }
   | {
       readonly kind: "failed";
@@ -150,6 +155,21 @@ function isNonRejected(item: UploadItem): boolean {
   return item.phase.kind !== "rejected";
 }
 
+/** Items that count toward the per-batch cap: finished uploads do not. */
+function countsTowardBatch(item: UploadItem): boolean {
+  return item.phase.kind !== "rejected" && item.phase.kind !== "done";
+}
+
+/** True while a request for this item is in flight and cannot be cancelled. */
+export function isRequestInFlight(phase: UploadPhase): boolean {
+  return phase.kind === "preparing" || phase.kind === "finalizing";
+}
+
+/** The reducer only removes items that have no uncancellable request pending. */
+export function canRemoveItem(phase: UploadPhase): boolean {
+  return !isRequestInFlight(phase);
+}
+
 function rejectionItem(
   item: UploadItem,
   reason: FileRejectionReason,
@@ -174,10 +194,10 @@ function addItem(
       isNonRejected(item) && item.fingerprint === incoming.fingerprint,
   );
 
-  const nonRejectedCount = state.items.filter(isNonRejected).length;
+  const batchCount = state.items.filter(countsTowardBatch).length;
   const item: UploadItem = hasDuplicate
     ? rejectionItem(incoming, "DUPLICATE")
-    : nonRejectedCount >= state.policy.maxFilesPerBatch
+    : batchCount >= state.policy.maxFilesPerBatch
       ? rejectionItem(incoming, "TOO_MANY_FILES")
       : { ...incoming, prepared: null, phase: { kind: "queued" } };
 
@@ -194,9 +214,6 @@ function handlePrepared(
     return state;
   }
 
-  if (prepared.transport === "mock") {
-    return updateItem(state, index, { kind: "finalizing" }, prepared);
-  }
 
   // The browser has not reported an XHR total yet. Keep progress indeterminate
   // until a PROGRESS event supplies one rather than deriving it from file size.
@@ -342,10 +359,11 @@ export function uploadQueueReducer(
     case "RETRY":
       return handleRetry(state, index, event.ticketValid === true);
     case "REMOVE":
-      return ["rejected", "queued", "failed", "uploading", "done"].includes(
-        item.phase.kind,
-      )
-        ? { ...state, items: state.items.filter((_, itemIndex) => itemIndex !== index) }
+      return canRemoveItem(item.phase)
+        ? {
+            ...state,
+            items: state.items.filter((_, itemIndex) => itemIndex !== index),
+          }
         : state;
   }
 }
